@@ -7,6 +7,7 @@
  * allocatable amount.
  * ------------------------------------------------------------------ */
 export const DEFAULT_HARDWARE_ID = 'rtx4090';
+export const SPARK_ID = 'dgx-spark';
 
 export const HARDWARE = [
   { id: 'rtx3060', label: 'RTX 3060 12GB', vram: 12, bandwidth: 360, kind: 'gpu', note: 'Entry-level CUDA card.' },
@@ -19,6 +20,15 @@ export const HARDWARE = [
   { id: 'a100_40', label: 'A100 40GB', vram: 40, bandwidth: 1555, kind: 'dc', note: 'HBM2e datacenter accelerator.' },
   { id: 'a100_80', label: 'A100 80GB', vram: 80, bandwidth: 2039, kind: 'dc', note: 'HBM2e, 80GB configuration.' },
   { id: 'h100_80', label: 'H100 80GB', vram: 80, bandwidth: 3350, kind: 'dc', note: 'HBM3. Highest bandwidth listed.' },
+  {
+    id: SPARK_ID,
+    label: 'NVIDIA DGX Spark',
+    vram: 100,
+    physicalMemoryGB: 128,
+    bandwidth: 273,
+    kind: 'unified',
+    note: 'Grace Blackwell unified memory is shared by the CPU and GPU.',
+  },
   { id: 'gb10', label: 'Acer Veriton GN100 (GB10 128GB unified)', vram: 128, bandwidth: 273, kind: 'unified', note: 'NVIDIA GB10 Grace Blackwell. 128 GB LPDDR5X coherent unified memory shared by CPU and GPU — published physical capacity, not dedicated VRAM and not a verified LLM-allocatable amount. OS, display, driver, and runtime share this pool. 273 GB/s is NVIDIA theoretical peak. Distinct from Apple Silicon. The CPU and GPU share this pool, so the profiler withholds a separate host-memory spill estimate.' },
   { id: 'm4pro64', label: 'Mac Studio 64GB (M4 Pro)', vram: 48, bandwidth: 273, kind: 'unified', note: '64GB unified · ~48GB allocatable.' },
   { id: 'm4max64', label: 'Mac Studio 64GB (M4 Max)', vram: 48, bandwidth: 546, kind: 'unified', note: '64GB unified · ~48GB allocatable.' },
