@@ -72,3 +72,10 @@ export function profileInputsFromAssumptions(assumptions) {
     cpuOffloadMode: assumptions.cpuOffloadMode,
   };
 }
+
+export function spillRestriction(hardwareKind, quantFamily, backendMode) {
+  if (hardwareKind === 'unified') return 'CPU and GPU use shared memory on this preset.';
+  if (quantFamily === 'exl2') return 'EXL2 is modeled as a GPU-only weight format.';
+  if (backendMode === 'disabled') return 'CPU weight offload is unmodeled for this backend.';
+  return null;
+}

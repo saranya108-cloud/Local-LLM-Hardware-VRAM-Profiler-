@@ -43,6 +43,7 @@ export function calculateProfile({
       throw new RangeError(`${name} must be a positive finite number`);
     }
   }
+  if (!Number.isInteger(batchSize)) throw new RangeError('batchSize must be a whole number');
   if (!Number.isFinite(context) || context < 0) {
     throw new RangeError('context must be a non-negative finite number');
   }
@@ -142,4 +143,15 @@ export function calculateProfile({
     cpuOffloadPossible,
     maxContext,
   };
+}
+
+// The UI supplies choices in ascending order. Evaluate the actual configuration
+// so the displayed recommendation includes the same runtime and scratch terms.
+export function largestFittingChoice(inputs, field, choices) {
+  for (let index = choices.length - 1; index >= 0; index -= 1) {
+    const value = choices[index];
+    const profile = calculateProfile({ ...inputs, [field]: value });
+    if (profile.fits) return { value, profile };
+  }
+  return null;
 }

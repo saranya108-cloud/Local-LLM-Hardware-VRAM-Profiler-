@@ -34,8 +34,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { profileInputsFromAssumptions, resolveAssumptions } from './assumptions.js';
-import { GIB, calculateProfile } from './calculations.js';
+import { profileInputsFromAssumptions, resolveAssumptions, spillRestriction } from './assumptions.js';
+import { CPU_OFFLOAD_DISABLED, calculateProfile, largestFittingChoice } from './calculations.js';
 import { BACKENDS, DEFAULT_BACKEND_ID, preferredQuantId, quantsForBackend } from './data/backends.js';
 import { DEFAULT_HARDWARE_ID, HARDWARE } from './data/hardware.js';
 import { DEFAULT_MEMORY_ID, selectableMemoryProfiles } from './data/memory.js';
@@ -330,6 +330,8 @@ function ChartTooltip({ active, payload, labelText }) {
 /* ------------------------------------------------------------------ *
  * App
  * ------------------------------------------------------------------ */
+const STREAM_CHOICES = Array.from({ length: 64 }, (_, index) => index + 1);
+
 export default function App() {
   const [modelId, setModelId] = useState('7b');
   const [customParams, setCustomParams] = useState(24);
@@ -384,10 +386,10 @@ export default function App() {
   const bandwidthGBPerSecond = hardwareId === 'custom' ? customBandwidth : hardwarePreset.bandwidth;
   const capacityLabel =
     hardwareId === 'gb10'
-      ? 'Modeled unified memory'
+      ? 'Modeled unified capacity'
       : hardwarePreset.kind === 'unified'
         ? 'Usable unified memory'
-        : 'Usable VRAM';
+        : 'Modeled VRAM';
 
   /* ---------------- resolved assumptions, then the numeric engine ---------------- */
   const assumptions = useMemo(
@@ -400,21 +402,24 @@ export default function App() {
     [memoryId, customSystemBandwidth, backendId],
   );
 
-  const calc = useMemo(
-    () =>
-      calculateProfile({
-        arch,
-        bitsPerWeight: quant.bpw,
-        kvBytesPerElement: kvPrecision.bytes,
-        context,
-        batchSize,
-        flashAttention,
-        capacityGB,
-        bandwidthGBPerSecond,
-        ...profileInputsFromAssumptions(assumptions),
-      }),
-    [arch, quant, kvPrecision, context, batchSize, flashAttention, capacityGB, bandwidthGBPerSecond, assumptions],
+  const spillReason = spillRestriction(hardwarePreset.kind, quant.family, assumptions.cpuOffloadMode);
+  const profileInputs = useMemo(
+    () => ({
+      arch,
+      bitsPerWeight: quant.bpw,
+      kvBytesPerElement: kvPrecision.bytes,
+      context,
+      batchSize,
+      flashAttention,
+      capacityGB,
+      bandwidthGBPerSecond,
+      ...profileInputsFromAssumptions(assumptions),
+      cpuOffloadMode: spillReason ? CPU_OFFLOAD_DISABLED : assumptions.cpuOffloadMode,
+    }),
+    [arch, quant, kvPrecision, context, batchSize, flashAttention, capacityGB, bandwidthGBPerSecond, assumptions, spillReason],
   );
+
+  const calc = useMemo(() => calculateProfile(profileInputs), [profileInputs]);
 
   /* ---------------- chart data ---------------- */
   const stackData = [
@@ -443,7 +448,8 @@ export default function App() {
   /* ---------------- recommendations ---------------- */
   const recommendations = useMemo(() => {
     const out = [];
-    const weightsFor = (q) => ((arch.params * 1e9 * (q.bpw / 8)) / GIB) * 1.2;
+    const evaluate = (changes) => calculateProfile({ ...profileInputs, ...changes });
+    const weightsFor = (q) => evaluate({ bitsPerWeight: q.bpw }).weights;
 
     if (!calc.fits) {
       const deficit = calc.total - capacityGB;
@@ -473,12 +479,12 @@ export default function App() {
       // Quantized KV cache.
       if (kvPrecisionId !== 'q4' && calc.kv > 0.5) {
         const target = kvPrecisionId === 'fp16' ? KV_PRECISIONS[1] : KV_PRECISIONS[2];
-        const savedKv = calc.kv * (1 - target.bytes / kvPrecision.bytes);
+        const savedMemory = calc.total - evaluate({ kvBytesPerElement: target.bytes }).total;
         out.push({
           tone: 'warning',
           icon: Database,
           title: `Quantize the KV cache to ${target.label}`,
-          detail: `The cache is ${fmtGB(calc.kv)} at ${kvPrecision.label}. Dropping to ${target.label} frees ${fmtGB(savedKv)} while keeping the full ${fmtCtx(context)} window.`,
+          detail: `The cache is ${fmtGB(calc.kv)} at ${kvPrecision.label}. Dropping to ${target.label} frees ${fmtGB(savedMemory)} while keeping the full ${fmtCtx(context)} window.`,
           action: () => setKvPrecisionId(target.id),
           actionLabel: `Use ${target.label} cache`,
         });
@@ -502,7 +508,7 @@ export default function App() {
           tone: 'warning',
           icon: Zap,
           title: 'Enable Flash Attention',
-          detail: `Fused attention removes the ${fmtGB(calc.attentionScratch)} score buffer and speeds up prompt processing. Supported by llama.cpp (-fa), vLLM, and ExLlamaV2.`,
+          detail: `Fused attention removes the ${fmtGB(calc.attentionScratch)} modeled scratch allowance. Check fused-attention support for your runtime and hardware.`,
           action: () => setFlashAttention(true),
           actionLabel: 'Enable',
         });
@@ -514,7 +520,7 @@ export default function App() {
           tone: 'warning',
           icon: Layers,
           title: 'Lower the batch size',
-          detail: `Each concurrent sequence carries its own ${fmtGB(perStream)} cache. Serving 1 stream instead of ${batchSize} frees ${fmtGB(calc.kv - perStream)}.`,
+          detail: `Each concurrent sequence carries its own ${fmtGB(perStream)} cache. Serving 1 stream instead of ${batchSize} frees ${fmtGB(calc.total - evaluate({ batchSize: 1 }).total)}.`,
           action: () => setBatchSize(1),
           actionLabel: 'Set batch 1',
         });
@@ -524,14 +530,13 @@ export default function App() {
       // configuration that would actually fit on this hardware.
       if (!closing && supportedQuants.length > 0) {
         const smallest = supportedQuants.reduce((a, b) => (b.bpw < a.bpw ? b : a));
-        const minWeights = weightsFor(smallest);
-        const minKvPerToken = (2 * arch.layers * arch.kvHeads * arch.headDim * 0.5) / GIB;
-        const bestCtx = [...CONTEXT_STEPS]
-          .reverse()
-          .find((c) => minWeights + minKvPerToken * c + calc.baselineOverheadGB <= capacityGB);
+        const q4Cache = KV_PRECISIONS.find((item) => item.id === 'q4');
+        const planInputs = { ...profileInputs, bitsPerWeight: smallest.bpw, kvBytesPerElement: q4Cache.bytes, batchSize: 1 };
+        const plan = largestFittingChoice(planInputs, 'context', CONTEXT_STEPS);
 
-        if (bestCtx) {
-          const planTotal = minWeights + minKvPerToken * bestCtx + calc.baselineOverheadGB;
+        if (plan) {
+          const bestCtx = plan.value;
+          const planTotal = plan.profile.total;
           out.push({
             tone: 'critical',
             icon: SlidersHorizontal,
@@ -546,12 +551,11 @@ export default function App() {
             actionLabel: 'Apply plan',
           });
         } else {
-          const cards = Math.ceil((minWeights + minKvPerToken * 2048 + calc.baselineOverheadGB) / capacityGB);
           out.push({
             tone: 'critical',
             icon: Server,
-            title: `${arch.params}B will not fit this device at any setting`,
-            detail: `Even ${smallest.label} weights with a Q4 cache at 2k context need more than ${fmtGB(capacityGB)}. Plan on roughly ${cards}× this hardware, or step down to a smaller model.`,
+            title: `${arch.params}B exceeds modeled capacity with these attention settings`,
+            detail: `Even ${smallest.label} weights with a Q4 cache at 2k context need more than ${fmtGB(capacityGB)}. Try a smaller model or enter a larger usable capacity.`,
           });
         }
       }
@@ -566,11 +570,11 @@ export default function App() {
         out.push({
           tone: 'info',
           icon: Server,
-          title: `Smallest hardware that fits: ${upgrade.label}`,
+          title: `Smallest listed capacity match: ${upgrade.label}`,
           detail:
             upgrade.id === 'gb10'
               ? `${fmtGB(upgrade.vram)} modeled unified memory at ${fmtInt(upgrade.bandwidth)} GB/s is estimated to fit this configuration with ${fmtGB(upgrade.vram - calc.total)} to spare; actual allocatable memory may be lower.`
-              : `${fmtGB(upgrade.vram)} usable at ${fmtInt(upgrade.bandwidth)} GB/s would run this configuration with ${fmtGB(upgrade.vram - calc.total)} to spare.`,
+              : `${fmtGB(upgrade.vram)} modeled capacity leaves ${fmtGB(upgrade.vram - calc.total)} headroom. Verify backend support and device placement.`,
           action: () => setHardwareId(upgrade.id),
           actionLabel: 'Select',
         });
@@ -579,23 +583,23 @@ export default function App() {
           tone: 'info',
           icon: Server,
           title: 'No listed preset holds this configuration',
-          detail: `The largest option here is ${largest.label} at ${fmtGB(largest.vram)}, still ${fmtGB(calc.total - largest.vram)} short. This configuration needs a multi-node split or a lighter footprint.`,
+          detail: `The largest option here is ${largest.label} at ${fmtGB(largest.vram)}, still ${fmtGB(calc.total - largest.vram)} short. Compare a custom usable capacity or reduce the modeled footprint.`,
         });
       }
 
-      if (assumptions.cpuOffloadMode === 'disabled') {
+      if (spillReason) {
         out.push({
           tone: 'info',
           icon: HardDrive,
-          title: `${assumptions.backend.label} withholds CPU weight offload`,
-          detail: `The spill ceiling is hidden for this backend. Overhead stays ${fmtGB(calc.baselineOverheadGB)} plus attention scratch, and device bandwidth stays ${fmtInt(bandwidthGBPerSecond)} GB/s.`,
+          title: `CPU weight offload estimate unavailable`,
+          detail: `${spillReason} Overhead stays ${fmtGB(calc.baselineOverheadGB)} plus attention scratch, and device bandwidth stays ${fmtInt(bandwidthGBPerSecond)} GB/s.`,
         });
       } else if (calc.cpuOffloadPossible) {
         out.push({
           tone: 'info',
           icon: HardDrive,
-          title: `Offload at least ~${Math.ceil(calc.offloadFraction * 100)}% of weights to CPU`,
-          detail: `Spilled weights use ${assumptions.memory.label} at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s. The resulting theoretical decode ceiling is ≤${fmtTps(calc.tps)} tok/s, versus a fully resident ceiling of ≤${fmtTps(calc.idealTps)} tok/s. These are bandwidth-derived upper bounds, not expected benchmark performance.`,
+          title: `Estimated host weight share: ~${Math.ceil(calc.offloadFraction * 100)}% of weights to CPU`,
+          detail: `With sufficient host RAM and runtime support, spilled weights use ${assumptions.memory.label} at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s. The modeled decode rate is about ${fmtTps(calc.tps)} tok/s, versus a resident estimate of ${fmtTps(calc.idealTps)} tok/s. Actual performance depends on compute, placement and transfer costs.`,
         });
       } else {
         out.push({
@@ -622,8 +626,9 @@ export default function App() {
 
       const better = supportedQuants.filter((q) => q.bpw > quant.bpw).sort((a, b) => a.bpw - b.bpw);
       for (const q of better) {
-        const newWeights = ((arch.params * 1e9 * (q.bpw / 8)) / GIB) * 1.2;
-        if (newWeights + calc.kv + calc.overhead <= capacityGB) {
+        const next = evaluate({ bitsPerWeight: q.bpw });
+        const newWeights = next.weights;
+        if (next.fits) {
           out.push({
             tone: 'good',
             icon: Boxes,
@@ -637,13 +642,13 @@ export default function App() {
       }
 
       if (headroom > 2 && batchSize === 1) {
-        const extraStreams = Math.floor(headroom / Math.max(calc.kv, 0.001));
-        if (extraStreams >= 1) {
+        const limit = largestFittingChoice(profileInputs, 'batchSize', STREAM_CHOICES);
+        if (limit && limit.value > 1) {
           out.push({
             tone: 'good',
             icon: Layers,
-            title: `Serve up to ${Math.min(64, extraStreams + 1)} concurrent streams`,
-            detail: `Free memory covers ${extraStreams} more ${fmtCtx(context)} cache${extraStreams === 1 ? '' : 's'}. Batched decode reuses one weight read per step, so the modeled aggregate theoretical ceiling scales sub-linearly.`,
+            title: `Serve up to ${limit.value} concurrent streams`,
+            detail: `At ${fmtCtx(context)} per stream, the modeled total for ${limit.value} streams is ${fmtGB(limit.profile.total)}, including runtime memory and attention scratch.`,
           });
         }
       }
@@ -653,7 +658,7 @@ export default function App() {
           tone: 'info',
           icon: Zap,
           title: 'Enable Flash Attention anyway',
-          detail: 'Fits without it, but fused attention still cuts prompt-processing latency and the scratch buffer.',
+          detail: 'Fused attention removes the modeled scratch allowance when supported by your runtime.',
           action: () => setFlashAttention(true),
           actionLabel: 'Enable',
         });
@@ -682,6 +687,8 @@ export default function App() {
     capacityGB,
     bandwidthGBPerSecond,
     supportedQuants,
+    profileInputs,
+    spillReason,
     assumptions,
   ]);
 
@@ -713,7 +720,7 @@ export default function App() {
   const statusColor =
     statusTone === 'critical' ? T.critical : statusTone === 'warning' ? T.warning : T.good;
   const StatusIcon = statusTone === 'critical' ? XCircle : statusTone === 'warning' ? AlertTriangle : CheckCircle2;
-  const statusLabel = !calc.fits ? 'FAIL — over capacity' : calc.utilisation > 92 ? 'PASS — tight fit' : 'PASS — fits';
+  const statusLabel = !calc.fits ? 'Over modeled capacity' : calc.utilisation > 92 ? 'Tight modeled fit' : 'Within modeled capacity';
 
   const toneStyles = {
     critical: { color: T.critical, bg: 'rgba(208,59,59,0.12)' },
@@ -857,7 +864,7 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <Slider id="batch" min={1} max={64} value={batchSize} onChange={setBatchSize} />
                     <div className="w-20 shrink-0">
-                      <NumberInput value={batchSize} onChange={setBatchSize} min={1} max={64} />
+                      <NumberInput value={batchSize} onChange={(value) => setBatchSize(Math.trunc(value))} min={1} max={64} />
                     </div>
                   </div>
                 </Field>
@@ -892,12 +899,6 @@ export default function App() {
                     options={HARDWARE.map((h) => ({ value: h.id, label: h.label }))}
                   />
                   <p className="pt-1 text-[11px] leading-snug text-[#8a8a99]">{hardwarePreset.note}</p>
-                  {hardwareId === 'gb10' && memoryId !== DEFAULT_MEMORY_ID && (
-                    <p className="text-[11px] leading-snug text-[#8a8a99]">
-                      This estimate uses {memoryProfile.label} at {fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s
-                      for spilled weights.
-                    </p>
-                  )}
                 </Field>
 
                 {hardwareId === 'custom' ? (
@@ -1007,7 +1008,7 @@ export default function App() {
                 value={calc.total.toFixed(1)}
                 unit="GB"
                 tone={statusTone}
-                sub={`${fmtGB(capacityGB)} available · ${calc.utilisation.toFixed(0)}% utilised`}
+                sub={`${fmtGB(capacityGB)} modeled capacity · ${calc.utilisation.toFixed(0)}% utilised`}
               />
               <MetricCard
                 icon={Gauge}
@@ -1017,29 +1018,29 @@ export default function App() {
                 tone={calc.remaining < 0 ? 'critical' : calc.remaining < capacityGB * 0.08 ? 'warning' : 'good'}
                 sub={
                   calc.remaining >= 0
-                    ? `Headroom for prompt bursts and a second process`
-                    : assumptions.cpuOffloadMode === 'disabled'
-                      ? `${assumptions.backend.label} withholds the CPU-offload ceiling`
+                    ? `Modeled headroom. actual usable memory depends on the runtime and other processes`
+                    : spillReason
+                      ? spillReason
                       : calc.cpuOffloadPossible
-                        ? `Over budget — at least ~${Math.ceil(calc.offloadFraction * 100)}% of weights must be offloaded`
+                        ? `Over budget — at least ~${Math.ceil(calc.offloadFraction * 100)}% of weights would need host RAM`
                         : `KV cache + runtime use ${fmtGB(calc.nonWeightMemory)} — CPU offload cannot make it fit`
                 }
               />
               <MetricCard
                 icon={TrendingUp}
-                label="Theoretical decode ceiling"
-                value={calc.tps === null ? 'N/A' : `≤${fmtTps(calc.tps)}`}
+                label="Bandwidth-model decode estimate"
+                value={calc.tps === null ? 'N/A' : `≈${fmtTps(calc.tps)}`}
                 unit={calc.tps === null ? undefined : 'tok/s'}
                 tone={calc.tps === null ? 'critical' : calc.fits ? 'neutral' : 'warning'}
                 sub={
                   calc.fits
                     ? batchSize > 1
-                      ? `Bandwidth-derived upper bound; aggregate ceiling ≤${fmtTps(calc.aggregateTps)} tok/s across ${batchSize} streams. Not expected benchmark performance.`
-                      : `${fmtInt(bandwidthGBPerSecond)} decimal GB/s converts to ${calc.bandwidthGiBPerSecond.toFixed(1)} GiB/s. Upper bound only, not expected benchmark performance.`
-                    : assumptions.cpuOffloadMode === 'disabled'
-                      ? `${assumptions.backend.label} withholds the spill ceiling. Device bandwidth stays ${fmtInt(bandwidthGBPerSecond)} GB/s.`
+                      ? `Modeled aggregate rate ≈${fmtTps(calc.aggregateTps)} tok/s across ${batchSize} streams. Not expected benchmark performance.`
+                      : `${fmtInt(bandwidthGBPerSecond)} decimal GB/s converts to ${calc.bandwidthGiBPerSecond.toFixed(1)} GiB/s. Actual decode speed depends on the backend and workload.`
+                    : spillReason
+                      ? spillReason
                       : calc.cpuOffloadPossible
-                        ? `CPU-offload bandwidth-derived upper bound at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s system memory; fully resident ceiling ≤${fmtTps(calc.idealTps)} tok/s. Not expected benchmark performance.`
+                        ? `With sufficient host RAM, modeled spill rate at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s system memory; resident estimate ≈${fmtTps(calc.idealTps)} tok/s. Not expected benchmark performance.`
                         : `KV cache plus runtime memory exceed device capacity before weights are loaded.`
                 }
               />
@@ -1167,8 +1168,8 @@ export default function App() {
               action={
                 <span className="font-mono text-[11px] text-[#8a8a99] tabular-nums">
                   {calc.maxContext >= 1
-                    ? `max ${fmtInt(Math.min(calc.maxContext, 1e9))} tok`
-                    : 'weights alone exceed capacity'}
+                    ? `max ${fmtInt(Math.floor(calc.maxContext))} tok`
+                    : 'insufficient memory for weights, runtime and one token'}
                 </span>
               }
             >
@@ -1240,7 +1241,7 @@ export default function App() {
                 </ResponsiveContainer>
               </div>
               <p className="mt-2 text-[11px] leading-snug text-[#8a8a99]">
-                Weights are fixed; the slope is the KV cache at {batchSize} concurrent sequence
+                Weights are fixed. The curve includes KV cache and modeled attention scratch at {batchSize} concurrent sequence
                 {batchSize === 1 ? '' : 's'}. The marked point is the current {fmtCtx(context)} configuration.
               </p>
             </Panel>
@@ -1365,11 +1366,11 @@ export default function App() {
                       <td className="py-2.5 pr-4 font-mono text-xs text-[#f2f2f5]">Verdict</td>
                       <td className="py-2.5 pr-4 text-[11px] text-[#8a8a99]">
                         {calc.fits
-                          ? `Fully resident on device · theoretical decode ceiling ≤${fmtTps(calc.tps)} tok/s`
-                          : assumptions.cpuOffloadMode === 'disabled'
-                            ? `Short by ${fmtGB(Math.abs(calc.remaining))} · ${assumptions.backend.label} withholds the CPU-offload ceiling`
+                          ? `Within modeled capacity · estimated decode ≈${fmtTps(calc.tps)} tok/s`
+                          : spillReason
+                            ? `Short by ${fmtGB(Math.abs(calc.remaining))} · ${spillReason}`
                             : calc.cpuOffloadPossible
-                              ? `Short by ${fmtGB(Math.abs(calc.remaining))} · offload at least ~${Math.ceil(calc.offloadFraction * 100)}% of weights at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s · theoretical ceiling ≤${fmtTps(calc.tps)} tok/s`
+                              ? `Short by ${fmtGB(Math.abs(calc.remaining))} · estimated host weight share ~${Math.ceil(calc.offloadFraction * 100)}% of weights at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s · estimated rate ≈${fmtTps(calc.tps)} tok/s`
                               : `KV cache + runtime require ${fmtGB(calc.nonWeightMemory)} · CPU offload cannot make this configuration fit`}
                       </td>
                       <td colSpan={2} className="py-2.5 text-right">
@@ -1378,7 +1379,7 @@ export default function App() {
                           style={{ background: toneStyles[statusTone].bg, color: statusColor }}
                         >
                           <StatusIcon size={12} strokeWidth={2.4} aria-hidden="true" />
-                          {calc.fits ? 'PASS' : 'FAIL'}
+                          {calc.fits ? 'Modeled fit' : 'Over capacity'}
                         </span>
                       </td>
                     </tr>
@@ -1423,17 +1424,12 @@ export default function App() {
                   . The 1.2× weight factor stays on the weight term. The runtime overhead line totals {fmtGB(calc.overhead)}.
                 </li>
                 <li>
-                  <span className="text-[#b4b4c2]">Theoretical decode ceiling</span> = bandwidth in GiB/s ÷ weight
-                  footprint in GiB. Manufacturer decimal GB/s is converted to GiB/s first. This upper bound is not
-                  expected benchmark performance.
+                  <span className="text-[#b4b4c2]">Bandwidth-model decode estimate</span> = bandwidth in GiB/s ÷ weight
+                  footprint in GiB. Manufacturer decimal GB/s is converted to GiB/s first. This model assumes a full padded weight read per step. Actual traffic and compute costs vary.
                 </li>
                 <li>
-                  <span className="text-[#b4b4c2]">Offload</span> reads spilled weights at {assumptions.memory.label}{' '}
-                  ({fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s, {assumptions.memory.mode}). Every preset,
-                  including Apple Silicon and GB10, uses this system-memory profile until another one is selected.
-                  {assumptions.cpuOffloadMode === 'disabled'
-                    ? ` ${assumptions.backend.label} withholds that spill ceiling.`
-                    : ' CPU offload is available when the KV cache plus runtime memory fit on the device without model weights.'}
+                  <span className="text-[#b4b4c2]">CPU weight offload</span>{' · '}
+                  {spillReason || `The estimate uses ${assumptions.memory.label} at ${fmtInt(assumptions.systemRamBandwidthGBPerSecond)} GB/s and assumes sufficient host RAM and runtime support.`}
                 </li>
                 <li>
                   <span className="text-[#b4b4c2]">Backend</span> = {assumptions.backend.label}. {assumptions.backend.note}
