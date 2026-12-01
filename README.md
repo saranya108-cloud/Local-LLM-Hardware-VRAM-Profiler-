@@ -1,6 +1,6 @@
 # VRAM Calc & Local LLM Profiler
 
-A lightweight, single-file interactive web application for AI engineers, developers, and home lab enthusiasts hosting local open-source models. Quickly estimate VRAM requirements, context overhead, memory bandwidth bottlenecks, and hardware compatibility before downloading model weights.
+A lightweight, interactive web application for AI engineers, developers, and home lab enthusiasts hosting local open-source models. Quickly estimate VRAM requirements, context overhead, memory bandwidth bottlenecks, and hardware compatibility before downloading model weights.
 
 ---
 
@@ -11,10 +11,10 @@ A lightweight, single-file interactive web application for AI engineers, develop
   * **Model Weights:** Static memory required to load parameters.
   * **KV Cache:** Context-dependent memory required for attention key-value states.
   * **CUDA / Runtime Overhead:** Baseline framework memory buffers.
-* **Backend Profiles:** Generic, llama.cpp, Ollama, MLX, ExLlamaV2, and vLLM. A backend limits which quantization formats are offered and whether the CPU-offload ceiling is shown; it never changes the weight, KV, or overhead formulas.
+* **Backend Profiles:** Generic, llama.cpp, Ollama, MLX, ExLlamaV2, and vLLM. A backend limits which quantization formats are offered and whether the CPU-offload estimate is shown; it never changes the weight, KV, or overhead formulas.
 * **System Memory Profile:** Choose the bandwidth used for weights that spill out of device memory — Generic DDR (60 GB/s) or a custom GB/s value.
 * **Hardware Preset Matching:** Instant pass/fail analysis across popular GPUs and unified memory setups (NVIDIA RTX series, A100/H100, Acer Veriton GN100 / NVIDIA GB10, and Apple Silicon M-series).
-* **Theoretical Decode Ceiling:** A bandwidth-derived upper bound on tokens per second, not expected benchmark performance.
+* **Bandwidth-Model Decode Estimate:** A conditional estimate of decode speed from assumed weight traffic and memory bandwidth.
 * **Actionable Recommendations:** Automated suggestions when VRAM overflows (e.g., flash attention context offloading, lower quantization, layer offloading ratios).
 
 ---
@@ -23,6 +23,7 @@ A lightweight, single-file interactive web application for AI engineers, develop
 
 ```bash
 npm install
+npm test         # regression suite
 npm run dev      # http://localhost:5173
 npm run build    # production bundle in dist/
 ```
@@ -37,7 +38,7 @@ else is standard Vite + Tailwind scaffolding.
 
 To drop it into an existing project or an online sandbox (StackBlitz,
 CodeSandbox), copy `src/App.jsx`, `src/calculations.js`, `src/assumptions.js`, and `src/data/`, and
-install its three runtime dependencies:
+install its four runtime dependencies:
 
 ```bash
 npm install react react-dom lucide-react recharts
@@ -56,24 +57,28 @@ styling lives in `src/index.css`.
 | **KV cache** | `2 × layers × kv_heads × head_dim × context × batch × bytes_per_element` — grouped-query attention is assumed (8 KV heads) |
 | **Runtime overhead** | Sum of the safety-margin buckets — a `1.5 GB` unallocated CUDA/runtime baseline, with operating system, driver, framework buffers, and temporary peaks at `0 GB` (not modeled yet) — plus 25% of the cache as attention scratch when Flash Attention is disabled |
 | **Total required** | `weights + KV cache + runtime overhead` |
-| **Theoretical decode ceiling** | `(decimal_bandwidth_GB/s × 10⁹ ÷ 2³⁰) ÷ weight_footprint_GiB` — manufacturer bandwidth is converted from decimal GB/s to GiB/s before division |
+| **Bandwidth-model decode estimate** | `(decimal_bandwidth_GB/s × 10⁹ ÷ 2³⁰) ÷ weight_footprint_GiB` — manufacturer bandwidth is converted from decimal GB/s to GiB/s before division |
 | **Offload penalty** | When the backend allows offload and it is viable, weights that spill out of VRAM are read at the selected system-memory bandwidth (Generic DDR at 60 GB/s by default, or a custom GB/s value), blended with device bandwidth as a weighted harmonic mean and then converted to GiB/s |
 
-The theoretical decode ceiling is an upper bound, not a prediction of expected
-benchmark performance. CPU offload is viable only when the KV cache plus
-runtime memory fit on the device without any model weights; otherwise reducing
-context, batch size, or KV precision, or selecting a larger device is required.
+The decode estimate assumes the padded weight footprint is read once per step.
+Compute, KV traffic, backend scheduling and interconnect limits can change actual
+throughput. Batch throughput uses an assumed exponent of 0.85. A memory match
+also depends on the runtime, device placement and actual allocatable memory.
 
-Changing the system-memory profile only moves the spill ceiling: a model that
+For a discrete device, the spill estimate assumes sufficient host RAM and a
+compatible format and backend. It requires room for KV cache and runtime memory
+on the device. Unified-memory presets and EXL2 withhold the spill estimate.
+
+Changing the system-memory profile only moves the spill estimate: a model that
 fits entirely on the device keeps the same total and the same device-bandwidth
-ceiling. For example, a 70B Q4_K_M model at 16k context on an RTX 4090 needs
-54.3 GB either way, with a ceiling of about ≤1.8 tok/s at 60 GB/s and ≤5.0 tok/s
+estimate. For example, a 70B Q4_K_M model at 16k context on an RTX 4090 needs
+54.3 GB either way, with an estimate of about 1.8 tok/s at 60 GB/s and 5.0 tok/s
 at 180 GB/s. DDR5 desktop and DDR5 server are reserved profile names with no
 bandwidth and are not selectable until a sourced figure is added.
 
 ### Backend profiles
 
-| Backend | Quantization formats | CPU-offload ceiling |
+| Backend | Quantization formats | CPU-offload estimate |
 |---|---|---|
 | **Generic** | All catalog formats | Shown when the KV cache plus runtime memory fit |
 | **llama.cpp** | GGUF formats in the catalog | Shown when the KV cache plus runtime memory fit |
@@ -91,8 +96,5 @@ label for both. Apple Silicon unified-memory presets list the
 practically allocatable share, not total system memory. The Acer Veriton GN100
 / NVIDIA GB10 preset models 128 GB of published physical LPDDR5X unified
 memory, not a verified LLM-allocatable amount; OS, display, driver, and
-runtime share that pool. Apple Silicon and GB10 overflow uses the selected
-system-memory profile (Generic DDR at 60 GB/s unless another is chosen) — that
-is the existing discrete-GPU spill estimator, not a second memory pool on these
-machines. Every assumption is restated in the app's
+runtime share that pool. Apple Silicon and GB10 share memory between CPU and GPU. Their results omit a separate host-memory spill estimate. Every assumption is restated in the app's
 own **Model assumptions** panel and in the GB10 preset note.

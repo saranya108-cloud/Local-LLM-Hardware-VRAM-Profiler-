@@ -1,9 +1,7 @@
 /* ------------------------------------------------------------------ *
  * System-memory profiles for weights that spill out of device memory.
  * Bandwidth numbers are decimal GB/s. Only profiles with a source, or
- * an explicit custom value, are selectable. Apple Silicon and GB10 keep
- * the generic spill figure until a unified-pool profile is chosen;
- * that profile is not part of this catalog.
+ * an explicit custom value, are selectable. Unified-memory presets withhold spill estimates.
  * ------------------------------------------------------------------ */
 export const DEFAULT_MEMORY_ID = 'generic-ddr';
 
@@ -14,7 +12,7 @@ export const MEMORY_PROFILES = [
     mode: 'spill',
     bandwidthGBPerSecond: 60,
     selectable: true,
-    note: 'Default spill bandwidth of 60 GB/s for every preset, including Apple Silicon and GB10.',
+    note: 'Default spill bandwidth of 60 GB/s for configurations with a separate host-memory pool.',
   },
   {
     id: 'custom',

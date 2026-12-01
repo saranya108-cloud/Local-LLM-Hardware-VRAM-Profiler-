@@ -13,7 +13,7 @@ export const BACKENDS = [
     label: 'Generic',
     quantFamily: 'all',
     cpuOffload: CPU_OFFLOAD_WEIGHTS_IF_KV_FITS,
-    note: 'Current formulas and the full quantization list. CPU offload is allowed when the KV cache plus runtime memory fit.',
+    note: 'Current formulas and the full quantization list. The spill estimate also requires separate host memory, a compatible format, and room for the KV cache and runtime.',
   },
   {
     id: 'llama.cpp',
@@ -41,14 +41,14 @@ export const BACKENDS = [
     label: 'ExLlamaV2',
     quantFamily: 'exl2',
     cpuOffload: CPU_OFFLOAD_DISABLED,
-    note: 'EXL2 only. CPU offload is off, so the spill ceiling is withheld. Overhead is unchanged.',
+    note: 'EXL2 only. CPU offload is off, so the spill estimate is withheld. Overhead is unchanged.',
   },
   {
     id: 'vllm',
     label: 'vLLM',
     quantFamily: 'gguf',
     cpuOffload: CPU_OFFLOAD_DISABLED,
-    note: 'GGUF formats already in the catalog (vLLM GGUF loading is experimental). EXL2 is not offered. CPU weight offload is not modeled, so the spill ceiling is withheld. Tensor parallel keeps the preset device bandwidth.',
+    note: 'GGUF formats already in the catalog (vLLM GGUF loading is experimental). EXL2 is not offered. CPU weight offload is not modeled, so the spill estimate is withheld. Tensor parallel keeps the preset device bandwidth.',
   },
 ];
 
