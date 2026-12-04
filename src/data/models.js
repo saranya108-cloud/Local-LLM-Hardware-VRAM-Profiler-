@@ -14,6 +14,7 @@ export const MODELS = [
     heads: 24,
     kvHeads: 8,
     headDim: 128,
+    architecture: 'dense',
   },
   {
     id: '7b',
@@ -25,6 +26,7 @@ export const MODELS = [
     heads: 32,
     kvHeads: 8,
     headDim: 128,
+    architecture: 'dense',
   },
   {
     id: '14b',
@@ -36,6 +38,7 @@ export const MODELS = [
     heads: 40,
     kvHeads: 8,
     headDim: 128,
+    architecture: 'dense',
   },
   {
     id: '32b',
@@ -47,6 +50,7 @@ export const MODELS = [
     heads: 40,
     kvHeads: 8,
     headDim: 128,
+    architecture: 'dense',
   },
   {
     id: '70b',
@@ -58,6 +62,7 @@ export const MODELS = [
     heads: 64,
     kvHeads: 8,
     headDim: 128,
+    architecture: 'dense',
   },
   {
     id: 'custom',

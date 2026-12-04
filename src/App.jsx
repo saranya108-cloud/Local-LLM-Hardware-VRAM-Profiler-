@@ -37,10 +37,11 @@ import {
 import { profileInputsFromAssumptions, resolveAssumptions, spillRestriction } from './assumptions.js';
 import { CPU_OFFLOAD_DISABLED, calculateProfile, largestFittingChoice } from './calculations.js';
 import { BACKENDS, DEFAULT_BACKEND_ID, preferredQuantId, quantsForBackend } from './data/backends.js';
-import { DEFAULT_HARDWARE_ID, HARDWARE } from './data/hardware.js';
+import { DEFAULT_HARDWARE_ID, HARDWARE, SPARK_ID } from './data/hardware.js';
 import { DEFAULT_MEMORY_ID, selectableMemoryProfiles } from './data/memory.js';
 import { CONTEXT_STEPS, MODELS } from './data/models.js';
 import { KV_PRECISIONS, QUANTS } from './data/quantization.js';
+import SparkResults, { SparkBudgetInput } from './SparkResults.jsx';
 
 /* ------------------------------------------------------------------ *
  * Design tokens — dark terminal theme.
@@ -66,6 +67,14 @@ const T = {
   warning: '#fab219',
   critical: '#d03b3b',
 };
+
+const recommendationHardware = HARDWARE.filter(({ id }) => id !== 'custom' && id !== SPARK_ID);
+const sparkPreset = HARDWARE.find(({ id }) => id === SPARK_ID);
+const sparkPlacements = [
+  { value: 'single', label: 'Single Spark' },
+  { value: 'split', label: 'One split model' },
+  { value: 'replicas', label: 'Independent replicas' },
+];
 
 /* ------------------------------------------------------------------ *
  * Formatting helpers
@@ -340,6 +349,10 @@ export default function App() {
   const [ctxIndex, setCtxIndex] = useState(3); // 16k
   const [batchSize, setBatchSize] = useState(1);
   const [hardwareId, setHardwareId] = useState(DEFAULT_HARDWARE_ID);
+  const [sparkMode, setSparkMode] = useState('single');
+  const [sparkBudgetA, setSparkBudgetA] = useState(String(sparkPreset.vram));
+  const [sparkBudgetB, setSparkBudgetB] = useState(String(sparkPreset.vram));
+  const [customArchitecture, setCustomArchitecture] = useState('unknown');
   const [customVram, setCustomVram] = useState(24);
   const [customBandwidth, setCustomBandwidth] = useState(900);
   const [memoryId, setMemoryId] = useState(DEFAULT_MEMORY_ID);
@@ -352,6 +365,8 @@ export default function App() {
   const quant = QUANTS.find((q) => q.id === quantId);
   const kvPrecision = KV_PRECISIONS.find((k) => k.id === kvPrecisionId);
   const hardwarePreset = HARDWARE.find((h) => h.id === hardwareId);
+  const isSpark = hardwareId === SPARK_ID;
+  const sparkArchitecture = modelId === 'custom' ? customArchitecture : (model.architecture ?? 'unknown');
   const backend = BACKENDS.find((item) => item.id === backendId);
   const memoryChoices = selectableMemoryProfiles();
   const memoryProfile = memoryChoices.find((item) => item.id === memoryId);
@@ -447,6 +462,7 @@ export default function App() {
 
   /* ---------------- recommendations ---------------- */
   const recommendations = useMemo(() => {
+    if (isSpark) return [];
     const out = [];
     const evaluate = (changes) => calculateProfile({ ...profileInputs, ...changes });
     const weightsFor = (q) => evaluate({ bitsPerWeight: q.bpw }).weights;
@@ -561,10 +577,10 @@ export default function App() {
       }
 
       // Hardware that would take this configuration as-is.
-      const fitting = HARDWARE.filter((h) => h.id !== 'custom' && h.vram >= calc.total).sort(
+      const fitting = recommendationHardware.filter((h) => h.vram >= calc.total).sort(
         (a, b) => a.vram - b.vram
       );
-      const largest = HARDWARE.filter((h) => h.id !== 'custom').sort((a, b) => b.vram - a.vram)[0];
+      const largest = [...recommendationHardware].sort((a, b) => b.vram - a.vram)[0];
       if (fitting.length > 0) {
         const upgrade = fitting[0];
         out.push({
@@ -676,6 +692,7 @@ export default function App() {
 
     return out;
   }, [
+    isSpark,
     calc,
     quant,
     arch,
@@ -750,18 +767,20 @@ export default function App() {
               </p>
             </div>
           </div>
-          <div
-            className="flex items-center gap-2 self-start rounded-lg px-3 py-2 sm:self-auto"
-            style={{ background: toneStyles[statusTone].bg }}
-          >
-            <StatusIcon size={15} strokeWidth={2.2} style={{ color: statusColor }} aria-hidden="true" />
-            <span className="font-mono text-xs font-semibold" style={{ color: statusColor }}>
-              {statusLabel}
-            </span>
-            <span className="font-mono text-xs text-[#b4b4c2] tabular-nums">
-              {calc.utilisation.toFixed(0)}%
-            </span>
-          </div>
+          {!isSpark && (
+            <div
+              className="flex items-center gap-2 self-start rounded-lg px-3 py-2 sm:self-auto"
+              style={{ background: toneStyles[statusTone].bg }}
+            >
+              <StatusIcon size={15} strokeWidth={2.2} style={{ color: statusColor }} aria-hidden="true" />
+              <span className="font-mono text-xs font-semibold" style={{ color: statusColor }}>
+                {statusLabel}
+              </span>
+              <span className="font-mono text-xs text-[#b4b4c2] tabular-nums">
+                {calc.utilisation.toFixed(0)}%
+              </span>
+            </div>
+          )}
         </div>
       </header>
 
@@ -860,7 +879,11 @@ export default function App() {
                   </div>
                 </Field>
 
-                <Field label="Batch size" hint={`${batchSize} concurrent`} htmlFor="batch">
+                <Field
+                  label="Batch size"
+                  hint={`${batchSize} concurrent${isSpark && sparkMode === 'replicas' ? ' per replica' : ''}`}
+                  htmlFor="batch"
+                >
                   <div className="flex items-center gap-3">
                     <Slider id="batch" min={1} max={64} value={batchSize} onChange={setBatchSize} />
                     <div className="w-20 shrink-0">
@@ -901,7 +924,58 @@ export default function App() {
                   <p className="pt-1 text-[11px] leading-snug text-[#8a8a99]">{hardwarePreset.note}</p>
                 </Field>
 
-                {hardwareId === 'custom' ? (
+                {isSpark ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2 rounded-lg border border-white/10 bg-[#101017] p-3">
+                      <div>
+                        <p className="text-[11px] text-[#b4b4c2]">Published unified memory</p>
+                        <p className="mt-1 font-mono text-sm">{sparkPreset.physicalMemoryGB} GB per node</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-[#b4b4c2]">Local memory bandwidth</p>
+                        <p className="mt-1 font-mono text-sm">{sparkPreset.bandwidth} GB/s per node</p>
+                      </div>
+                    </div>
+                    <Field label="Spark placement" htmlFor="spark-placement">
+                      <Select id="spark-placement" value={sparkMode} onChange={setSparkMode} options={sparkPlacements} />
+                    </Field>
+                    <Field label="Node A usable budget (GiB)" htmlFor="spark-budget-a">
+                      <SparkBudgetInput
+                        id="spark-budget-a"
+                        value={sparkBudgetA}
+                        onChange={setSparkBudgetA}
+                        physicalMemoryGB={sparkPreset.physicalMemoryGB}
+                      />
+                    </Field>
+                    {sparkMode !== 'single' && (
+                      <Field label="Node B usable budget (GiB)" htmlFor="spark-budget-b">
+                        <SparkBudgetInput
+                          id="spark-budget-b"
+                          value={sparkBudgetB}
+                          onChange={setSparkBudgetB}
+                          physicalMemoryGB={sparkPreset.physicalMemoryGB}
+                        />
+                      </Field>
+                    )}
+                    <p className="text-[11px] leading-snug text-[#b4b4c2]">
+                      {sparkPreset.vram} GiB is an illustrative starting budget per node. Enter the memory available to the workload after host reservations.
+                    </p>
+                    {sparkMode === 'split' && modelId === 'custom' && (
+                      <Field label="Custom model architecture" htmlFor="spark-architecture">
+                        <Select
+                          id="spark-architecture"
+                          value={customArchitecture}
+                          onChange={setCustomArchitecture}
+                          options={[
+                            { value: 'unknown', label: 'Unknown (assume dense)' },
+                            { value: 'dense', label: 'Dense layers' },
+                            { value: 'unsupported', label: 'Mixture of experts or other non-uniform architecture' },
+                          ]}
+                        />
+                      </Field>
+                    )}
+                  </>
+                ) : hardwareId === 'custom' ? (
                   <>
                     <Field label="Usable VRAM" hint={fmtGB(customVram)} htmlFor="cvram">
                       <Slider id="cvram" min={4} max={256} step={2} value={customVram} onChange={setCustomVram} />
@@ -944,31 +1018,33 @@ export default function App() {
                   </div>
                 )}
 
-                <Field
-                  label="System memory"
-                  hint={
-                    memoryId === 'custom'
-                      ? `${fmtInt(customSystemBandwidth)} GB/s`
-                      : `${memoryProfile.bandwidthGBPerSecond} GB/s`
-                  }
-                  htmlFor="system-memory"
-                >
-                  <Select
-                    id="system-memory"
-                    value={memoryId}
-                    onChange={setMemoryId}
-                    options={memoryChoices.map((profile) => ({
-                      value: profile.id,
-                      label:
-                        profile.bandwidthGBPerSecond == null
-                          ? profile.label
-                          : `${profile.label} · ${profile.bandwidthGBPerSecond} GB/s`,
-                    }))}
-                  />
-                  <p className="pt-1 text-[11px] leading-snug text-[#8a8a99]">{memoryProfile.note}</p>
-                </Field>
+                {!isSpark && (
+                  <Field
+                    label="System memory"
+                    hint={
+                      memoryId === 'custom'
+                        ? `${fmtInt(customSystemBandwidth)} GB/s`
+                        : `${memoryProfile.bandwidthGBPerSecond} GB/s`
+                    }
+                    htmlFor="system-memory"
+                  >
+                    <Select
+                      id="system-memory"
+                      value={memoryId}
+                      onChange={setMemoryId}
+                      options={memoryChoices.map((profile) => ({
+                        value: profile.id,
+                        label:
+                          profile.bandwidthGBPerSecond == null
+                            ? profile.label
+                            : `${profile.label} · ${profile.bandwidthGBPerSecond} GB/s`,
+                      }))}
+                    />
+                    <p className="pt-1 text-[11px] leading-snug text-[#8a8a99]">{memoryProfile.note}</p>
+                  </Field>
+                )}
 
-                {memoryId === 'custom' && (
+                {!isSpark && memoryId === 'custom' && (
                   <Field label="Spill bandwidth" hint={`${fmtInt(customSystemBandwidth)} GB/s`} htmlFor="system-bw">
                     <div className="flex items-center gap-3">
                       <Slider
@@ -998,6 +1074,16 @@ export default function App() {
           </div>
 
           {/* ============ dashboard column ============ */}
+          {isSpark ? (
+            <div>
+              <SparkResults
+                mode={sparkMode}
+                budgets={[Number(sparkBudgetA), Number(sparkBudgetB)]}
+                profileInputs={profileInputs}
+                architecture={sparkArchitecture}
+              />
+            </div>
+          ) : (
           <div className="space-y-5">
             {/* metric cards */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -1442,6 +1528,7 @@ export default function App() {
               </ul>
             </div>
           </div>
+          )}
         </div>
       </main>
     </div>

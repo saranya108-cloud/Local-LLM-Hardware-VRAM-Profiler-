@@ -13,7 +13,7 @@ A lightweight, interactive web application for AI engineers, developers, and hom
   * **CUDA / Runtime Overhead:** Baseline framework memory buffers.
 * **Backend Profiles:** Generic, llama.cpp, Ollama, MLX, ExLlamaV2, and vLLM. A backend limits which quantization formats are offered and whether the CPU-offload estimate is shown; it never changes the weight, KV, or overhead formulas.
 * **System Memory Profile:** Choose the bandwidth used for weights that spill out of device memory — Generic DDR (60 GB/s) or a custom GB/s value.
-* **Hardware Preset Matching:** Instant pass/fail analysis across popular GPUs and unified memory setups (NVIDIA RTX series, A100/H100, Acer Veriton GN100 / NVIDIA GB10, and Apple Silicon M-series).
+* **Hardware Preset Matching:** Instant pass/fail analysis across popular GPUs and unified memory setups (NVIDIA RTX series, A100/H100, NVIDIA DGX Spark, Acer Veriton GN100 / NVIDIA GB10, and Apple Silicon M-series).
 * **Bandwidth-Model Decode Estimate:** A conditional estimate of decode speed from assumed weight traffic and memory bandwidth.
 * **Actionable Recommendations:** Automated suggestions when VRAM overflows (e.g., flash attention context offloading, lower quantization, layer offloading ratios).
 
@@ -37,8 +37,7 @@ and backend profiles into plain numbers before they reach the engine. Everything
 else is standard Vite + Tailwind scaffolding.
 
 To drop it into an existing project or an online sandbox (StackBlitz,
-CodeSandbox), copy `src/App.jsx`, `src/calculations.js`, `src/assumptions.js`, and `src/data/`, and
-install its four runtime dependencies:
+CodeSandbox), copy the `src/` directory and install its four runtime dependencies:
 
 ```bash
 npm install react react-dom lucide-react recharts
@@ -46,6 +45,25 @@ npm install react react-dom lucide-react recharts
 
 Tailwind CSS v4 supplies the utility classes; the range-input and scrollbar
 styling lives in `src/index.css`.
+
+---
+
+## DGX Spark memory placement
+
+Choose **NVIDIA DGX Spark** under Hardware, then choose a placement.
+
+- **Single Spark** checks one full model and the selected batch against Node A.
+- **One split model** assigns the first half of the layers to Node A, rounding up when the layer count is odd. Node B takes the remaining layers. Each node gets its share of weights, KV cache, and attention scratch plus a full fixed runtime baseline. Both nodes must fit. Each stream in the batch traverses both nodes.
+- **Independent replicas** checks each node for a full copy of the model and its own cache and runtime costs. Batch is per replica. At batch three, two fitting replicas model six independent streams across the pair.
+
+Each node starts at an illustrative **100 GiB** usable budget. Enter the memory available to the workload after host reservations. The published **128 GB unified memory** and **273 GB/s local memory bandwidth** are per node. If the published 128 GB is interpreted as decimal, it equals 119.21 GiB. The profiler flags higher budgets as hypothetical under that interpretation. Verify your measured usable budget. [NVIDIA DGX Spark specifications](https://www.nvidia.com/en-us/products/workstations/dgx-spark/)
+
+The balanced split approximates uniform dense layers. Embeddings, output heads,
+and uneven layers can change the actual placement. For a custom model, choose
+its architecture when evaluating a split. The unknown option assumes a dense
+model with estimated geometry. The Spark view reports offline memory estimates.
+Backend support depends on the model, quantization, and placement. The paired
+views omit throughput estimates. Hardware validation is pending. [NVIDIA vLLM cluster guide](https://build.nvidia.com/spark/vllm-cluster/overview)
 
 ---
 
@@ -91,9 +109,10 @@ No backend adds overhead or scales device bandwidth, and MLX adds no separate
 Apple bandwidth figure.
 
 Calculated memory footprints use GiB (2³⁰ bytes), while hardware preset
-capacity values are compared as listed. The interface uses the familiar `GB`
-label for both. Apple Silicon unified-memory presets list the
-practically allocatable share, not total system memory. The Acer Veriton GN100
+capacity values are compared as listed. The conventional view uses the familiar `GB`
+label for both. DGX Spark workload budgets and results are labeled in GiB.
+Apple Silicon unified-memory presets list the practically allocatable share,
+not total system memory. The Acer Veriton GN100
 / NVIDIA GB10 preset models 128 GB of published physical LPDDR5X unified
 memory, not a verified LLM-allocatable amount; OS, display, driver, and
 runtime share that pool. Apple Silicon and GB10 share memory between CPU and GPU. Their results omit a separate host-memory spill estimate. Every assumption is restated in the app's
