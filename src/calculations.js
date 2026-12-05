@@ -155,3 +155,45 @@ export function largestFittingChoice(inputs, field, choices) {
   }
   return null;
 }
+
+// Evaluate candidate lower-precision quantizations directly through
+// calculateProfile so fit checks and remaining deficits stay exact at
+// capacity boundaries.
+export function selectQuantDowngrade(inputs, currentBpw, quants) {
+  const cheaper = quants
+    .filter((quant) => quant.bpw < currentBpw)
+    .sort((a, b) => b.bpw - a.bpw)
+    .map((quant) => ({ quant, profile: calculateProfile({ ...inputs, bitsPerWeight: quant.bpw }) }));
+  if (cheaper.length === 0) return null;
+  const closing = cheaper.find((entry) => entry.profile.fits) ?? null;
+  const pick = closing ?? cheaper[cheaper.length - 1];
+  return {
+    quant: pick.quant,
+    profile: pick.profile,
+    closesGap: Boolean(closing),
+  };
+}
+
+// Only propose the most aggressive fallback plan when no single-change
+// recommendation already makes the configuration fit.
+export function selectMinimumViablePlan(
+  inputs,
+  quants,
+  kvBytesPerElement,
+  contextSteps,
+  { singleChangeFits = false } = {},
+) {
+  if (singleChangeFits || quants.length === 0) return null;
+  const smallest = quants.reduce((a, b) => (b.bpw < a.bpw ? b : a));
+  const planInputs = {
+    ...inputs,
+    bitsPerWeight: smallest.bpw,
+    kvBytesPerElement,
+    batchSize: 1,
+  };
+  const fit = largestFittingChoice(planInputs, 'context', contextSteps);
+  return {
+    quant: smallest,
+    fit,
+  };
+}

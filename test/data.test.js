@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { BASELINE_OVERHEAD_GB, SYSTEM_RAM_BANDWIDTH_GB_PER_SECOND } from '../src/calculations.js';
-import { BACKENDS, DEFAULT_BACKEND_ID, preferredQuantId, quantsForBackend } from '../src/data/backends.js';
+import { BACKENDS, DEFAULT_BACKEND_ID, preferredQuantId, quantsForBackend, resolveBackendQuantId } from '../src/data/backends.js';
 import { DEFAULT_HARDWARE_ID, HARDWARE } from '../src/data/hardware.js';
 import { DEFAULT_MARGIN_ID, MARGIN_BUCKETS, MARGIN_PROFILES, sumMarginBuckets } from '../src/data/margins.js';
 import { DEFAULT_MEMORY_ID, MEMORY_PROFILES, selectableMemoryProfiles } from '../src/data/memory.js';
@@ -66,6 +66,20 @@ test('the GB10 preset uses published unified-memory capacity and bandwidth', () 
   assert.equal(preset.vram, 128);
   assert.equal(preset.bandwidth, 273);
   assert.equal(preset.kind, 'unified');
+});
+
+test('Apple Silicon presets match shipping hardware configurations', () => {
+  const m4Pro = HARDWARE.find((item) => item.id === 'm4pro64');
+  assert.ok(m4Pro);
+  assert.match(m4Pro.label, /Mac mini/);
+  assert.equal(m4Pro.vram, 48);
+  assert.equal(m4Pro.bandwidth, 273);
+
+  const m3Ultra = HARDWARE.find((item) => item.id === 'm3ultra96');
+  assert.ok(m3Ultra);
+  assert.match(m3Ultra.label, /Mac Studio 96GB/);
+  assert.equal(m3Ultra.vram, 72);
+  assert.equal(m3Ultra.bandwidth, 819);
 });
 
 test('models have positive parameter counts and unique ids', () => {
@@ -214,4 +228,10 @@ test('backend profiles keep generic math and only hide offload where specified',
   assert.equal(preferredQuantId(byId.vllm, 'q4_k_m'), 'q4_k_m');
   assert.equal(preferredQuantId(byId.vllm, 'exl2'), 'q4_k_m');
   assert.equal(preferredQuantId(byId.mlx, 'q4_k_m'), null);
+
+  assert.equal(resolveBackendQuantId(byId.mlx, 'exl2'), 'q4_k_m');
+  assert.equal(resolveBackendQuantId(byId.mlx, 'q8_0'), 'q8_0');
+  assert.equal(resolveBackendQuantId(byId.exllamav2, 'q4_k_m'), 'exl2');
+  assert.equal(resolveBackendQuantId(byId['llama.cpp'], 'exl2'), 'q4_k_m');
+  assert.equal(resolveBackendQuantId(byId.generic, 'exl2'), 'exl2');
 });

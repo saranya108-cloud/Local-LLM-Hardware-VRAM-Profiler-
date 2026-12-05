@@ -30,8 +30,8 @@ export const HARDWARE = [
     note: 'Grace Blackwell unified memory is shared by the CPU and GPU.',
   },
   { id: 'gb10', label: 'Acer Veriton GN100 (GB10 128GB unified)', vram: 128, bandwidth: 273, kind: 'unified', note: 'NVIDIA GB10 Grace Blackwell. 128 GB LPDDR5X coherent unified memory shared by CPU and GPU — published physical capacity, not dedicated VRAM and not a verified LLM-allocatable amount. OS, display, driver, and runtime share this pool. 273 GB/s is NVIDIA theoretical peak. Distinct from Apple Silicon. The CPU and GPU share this pool, so the profiler withholds a separate host-memory spill estimate.' },
-  { id: 'm4pro64', label: 'Mac Studio 64GB (M4 Pro)', vram: 48, bandwidth: 273, kind: 'unified', note: '64GB unified · ~48GB allocatable.' },
+  { id: 'm4pro64', label: 'Mac mini 64GB (M4 Pro)', vram: 48, bandwidth: 273, kind: 'unified', note: '64GB unified · ~48GB allocatable.' },
   { id: 'm4max64', label: 'Mac Studio 64GB (M4 Max)', vram: 48, bandwidth: 546, kind: 'unified', note: '64GB unified · ~48GB allocatable.' },
-  { id: 'm3ultra128', label: 'Mac Studio 128GB (M3 Ultra)', vram: 96, bandwidth: 819, kind: 'unified', note: '128GB unified · ~96GB allocatable.' },
+  { id: 'm3ultra96', label: 'Mac Studio 96GB (M3 Ultra)', vram: 72, bandwidth: 819, kind: 'unified', note: '96GB unified · ~72GB allocatable.' },
   { id: 'custom', label: 'Custom hardware', vram: 24, bandwidth: 900, kind: 'gpu', note: 'Dial in your own VRAM and bandwidth.' },
 ];

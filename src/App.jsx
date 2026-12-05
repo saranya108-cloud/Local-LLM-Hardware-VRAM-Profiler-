@@ -35,8 +35,14 @@ import {
   YAxis,
 } from 'recharts';
 import { profileInputsFromAssumptions, resolveAssumptions, spillRestriction } from './assumptions.js';
-import { CPU_OFFLOAD_DISABLED, calculateProfile, largestFittingChoice } from './calculations.js';
-import { BACKENDS, DEFAULT_BACKEND_ID, preferredQuantId, quantsForBackend } from './data/backends.js';
+import {
+  CPU_OFFLOAD_DISABLED,
+  calculateProfile,
+  largestFittingChoice,
+  selectMinimumViablePlan,
+  selectQuantDowngrade,
+} from './calculations.js';
+import { BACKENDS, DEFAULT_BACKEND_ID, quantsForBackend, resolveBackendQuantId } from './data/backends.js';
 import { DEFAULT_HARDWARE_ID, HARDWARE, SPARK_ID } from './data/hardware.js';
 import { DEFAULT_MEMORY_ID, selectableMemoryProfiles } from './data/memory.js';
 import { CONTEXT_STEPS, MODELS } from './data/models.js';
@@ -132,16 +138,20 @@ function Panel({ title, icon: Icon, action, children, className = '' }) {
   );
 }
 
-function Field({ label, hint, children, htmlFor }) {
+function Field({ label, hint, children, htmlFor, labelId }) {
+  const labelClass = 'font-mono text-[11px] uppercase tracking-[0.12em] text-[#8a8a99]';
   return (
     <div className="space-y-2">
       <div className="flex items-baseline justify-between gap-3">
-        <label
-          htmlFor={htmlFor}
-          className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#8a8a99]"
-        >
-          {label}
-        </label>
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className={labelClass}>
+            {label}
+          </label>
+        ) : (
+          <span id={labelId} className={labelClass}>
+            {label}
+          </span>
+        )}
         {hint && <span className="font-mono text-[11px] text-[#b4b4c2] tabular-nums">{hint}</span>}
       </div>
       {children}
@@ -228,7 +238,20 @@ function Slider({ id, min, max, step = 1, value, onChange }) {
   );
 }
 
-function NumberInput({ id, value, onChange, min, max, step = 1, suffix }) {
+function NumberInput({ id, value, onChange, min, max, step = 1, suffix, ariaLabel }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+
+  function commit(raw) {
+    if (raw.trim() !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n)) {
+        onChange(Math.min(max, Math.max(min, n)));
+      }
+    }
+    setEditing(false);
+  }
+
   return (
     <div
       className="flex items-center rounded-lg border bg-[#101017] focus-within:border-[#3987e5] focus-within:ring-1 focus-within:ring-[#3987e5]"
@@ -237,13 +260,25 @@ function NumberInput({ id, value, onChange, min, max, step = 1, suffix }) {
       <input
         id={id}
         type="number"
-        value={value}
+        aria-label={ariaLabel}
+        value={editing ? draft : String(value)}
         min={min}
         max={max}
         step={step}
+        onFocus={() => {
+          setDraft(String(value));
+          setEditing(true);
+        }}
         onChange={(e) => {
-          const n = Number(e.target.value);
-          if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n)));
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === '') return;
+          const n = Number(raw);
+          if (Number.isFinite(n) && n >= min && n <= max) onChange(n);
+        }}
+        onBlur={() => commit(draft)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
         }}
         className="w-full bg-transparent px-3 py-2.5 font-mono text-sm text-[#f2f2f5] outline-none tabular-nums"
       />
@@ -377,7 +412,7 @@ export default function App() {
   function onBackendChange(id) {
     const next = BACKENDS.find((item) => item.id === id);
     setBackendId(id);
-    const nextQuantId = preferredQuantId(next, quantId);
+    const nextQuantId = resolveBackendQuantId(next, quantId);
     if (nextQuantId && nextQuantId !== quantId) setQuantId(nextQuantId);
   }
 
@@ -465,27 +500,23 @@ export default function App() {
     if (isSpark) return [];
     const out = [];
     const evaluate = (changes) => calculateProfile({ ...profileInputs, ...changes });
-    const weightsFor = (q) => evaluate({ bitsPerWeight: q.bpw }).weights;
 
     if (!calc.fits) {
-      const deficit = calc.total - capacityGB;
-
       // Cheaper quantization formats, ranked by how much they recover.
       // Prefer the highest-quality format that closes the gap on its own;
       // if none does, still surface the biggest saving available and say
       // plainly how much is left over.
-      const cheaper = supportedQuants.filter((q) => q.bpw < quant.bpw).sort((a, b) => b.bpw - a.bpw);
-      const closing = cheaper.find((q) => calc.weights - weightsFor(q) >= deficit);
-      const pick = closing || cheaper[cheaper.length - 1];
-      if (pick) {
-        const saved = calc.weights - weightsFor(pick);
-        const remainder = deficit - saved;
+      const quantDowngrade = selectQuantDowngrade(profileInputs, quant.bpw, supportedQuants);
+      if (quantDowngrade) {
+        const { quant: pick, profile: pickProfile, closesGap } = quantDowngrade;
+        const saved = calc.weights - pickProfile.weights;
+        const remainder = Math.max(0, pickProfile.total - capacityGB);
         out.push({
           tone: 'critical',
           icon: Boxes,
           title: `Switch ${quant.label} → ${pick.label}`,
-          detail: closing
-            ? `Recovers ${fmtGB(saved)} (${Math.round((saved / calc.weights) * 100)}% of weight memory) and brings the total to ${fmtGB(calc.total - saved)} — inside ${fmtGB(capacityGB)}. Quality index ${quant.quality} → ${pick.quality}.`
+          detail: closesGap
+            ? `Recovers ${fmtGB(saved)} (${Math.round((saved / calc.weights) * 100)}% of weight memory) and brings the total to ${fmtGB(pickProfile.total)} — inside ${fmtGB(capacityGB)}. Quality index ${quant.quality} → ${pick.quality}.`
             : `The largest single saving available: ${fmtGB(saved)} (${Math.round((saved / calc.weights) * 100)}% of weight memory), quality index ${quant.quality} → ${pick.quality}. Still ${fmtGB(remainder)} over — combine it with the steps below.`,
           action: () => setQuantId(pick.id),
           actionLabel: `Apply ${pick.label}`,
@@ -493,22 +524,28 @@ export default function App() {
       }
 
       // Quantized KV cache.
-      if (kvPrecisionId !== 'q4' && calc.kv > 0.5) {
-        const target = kvPrecisionId === 'fp16' ? KV_PRECISIONS[1] : KV_PRECISIONS[2];
-        const savedMemory = calc.total - evaluate({ kvBytesPerElement: target.bytes }).total;
+      const kvTarget = kvPrecisionId === 'fp16' ? KV_PRECISIONS[1] : kvPrecisionId === 'q8' ? KV_PRECISIONS[2] : null;
+      const kvProfile = kvTarget && calc.kv > 0.5 ? evaluate({ kvBytesPerElement: kvTarget.bytes }) : null;
+      if (kvProfile) {
+        const savedMemory = calc.total - kvProfile.total;
         out.push({
           tone: 'warning',
           icon: Database,
-          title: `Quantize the KV cache to ${target.label}`,
-          detail: `The cache is ${fmtGB(calc.kv)} at ${kvPrecision.label}. Dropping to ${target.label} frees ${fmtGB(savedMemory)} while keeping the full ${fmtCtx(context)} window.`,
-          action: () => setKvPrecisionId(target.id),
-          actionLabel: `Use ${target.label} cache`,
+          title: `Quantize the KV cache to ${kvTarget.label}`,
+          detail: `The cache is ${fmtGB(calc.kv)} at ${kvPrecision.label}. Dropping to ${kvTarget.label} frees ${fmtGB(savedMemory)} while keeping the full ${fmtCtx(context)} window.`,
+          action: () => setKvPrecisionId(kvTarget.id),
+          actionLabel: `Use ${kvTarget.label} cache`,
         });
       }
 
       // Reduce context to the largest step that fits.
-      const fittingStep = [...CONTEXT_STEPS].reverse().find((c) => c <= calc.maxContext);
-      if (fittingStep && fittingStep < context) {
+      const fittingContext = largestFittingChoice(
+        profileInputs,
+        'context',
+        CONTEXT_STEPS.filter((c) => c < context),
+      );
+      if (fittingContext) {
+        const fittingStep = fittingContext.value;
         out.push({
           tone: 'warning',
           icon: Rows3,
@@ -519,7 +556,8 @@ export default function App() {
         });
       }
 
-      if (!flashAttention) {
+      const flashProfile = !flashAttention ? evaluate({ flashAttention: true }) : null;
+      if (flashProfile) {
         out.push({
           tone: 'warning',
           icon: Zap,
@@ -530,13 +568,14 @@ export default function App() {
         });
       }
 
-      if (batchSize > 1) {
+      const batchProfile = batchSize > 1 ? evaluate({ batchSize: 1 }) : null;
+      if (batchProfile) {
         const perStream = calc.kv / batchSize;
         out.push({
           tone: 'warning',
           icon: Layers,
           title: 'Lower the batch size',
-          detail: `Each concurrent sequence carries its own ${fmtGB(perStream)} cache. Serving 1 stream instead of ${batchSize} frees ${fmtGB(calc.total - evaluate({ batchSize: 1 }).total)}.`,
+          detail: `Each concurrent sequence carries its own ${fmtGB(perStream)} cache. Serving 1 stream instead of ${batchSize} frees ${fmtGB(calc.total - batchProfile.total)}.`,
           action: () => setBatchSize(1),
           actionLabel: 'Set batch 1',
         });
@@ -544,20 +583,34 @@ export default function App() {
 
       // When no single change is enough, show the most aggressive
       // configuration that would actually fit on this hardware.
-      if (!closing && supportedQuants.length > 0) {
-        const smallest = supportedQuants.reduce((a, b) => (b.bpw < a.bpw ? b : a));
-        const q4Cache = KV_PRECISIONS.find((item) => item.id === 'q4');
-        const planInputs = { ...profileInputs, bitsPerWeight: smallest.bpw, kvBytesPerElement: q4Cache.bytes, batchSize: 1 };
-        const plan = largestFittingChoice(planInputs, 'context', CONTEXT_STEPS);
-
-        if (plan) {
-          const bestCtx = plan.value;
-          const planTotal = plan.profile.total;
+      const anySingleChangeFits = Boolean(
+        quantDowngrade?.closesGap ||
+          kvProfile?.fits ||
+          fittingContext ||
+          flashProfile?.fits ||
+          batchProfile?.fits,
+      );
+      const q4Cache = KV_PRECISIONS.find((item) => item.id === 'q4');
+      const minimumPlan = selectMinimumViablePlan(
+        profileInputs,
+        supportedQuants,
+        q4Cache.bytes,
+        CONTEXT_STEPS,
+        { singleChangeFits: anySingleChangeFits },
+      );
+      if (minimumPlan) {
+        const smallest = minimumPlan.quant;
+        if (minimumPlan.fit) {
+          const bestCtx = minimumPlan.fit.value;
+          const planTotal = minimumPlan.fit.profile.total;
           out.push({
             tone: 'critical',
             icon: SlidersHorizontal,
             title: `Minimum viable config: ${smallest.label} + Q4 cache + ${fmtCtx(bestCtx)}`,
-            detail: `The most aggressive combination that fits ${fmtGB(capacityGB)} — ${fmtGB(planTotal)} total, one stream. Quality index drops to ${smallest.quality}, so weigh this against a smaller model at better precision.`,
+            detail:
+              smallest.id === quant.id
+                ? `The most aggressive combination that fits ${fmtGB(capacityGB)} — ${fmtGB(planTotal)} total, one stream at ${smallest.label} (quality index ${smallest.quality}).`
+                : `The most aggressive combination that fits ${fmtGB(capacityGB)} — ${fmtGB(planTotal)} total, one stream. Quality index drops from ${quant.quality} to ${smallest.quality}, so weigh this against a smaller model at better precision.`,
             action: () => {
               setQuantId(smallest.id);
               setKvPrecisionId('q4');
@@ -628,8 +681,13 @@ export default function App() {
     } else {
       const headroom = calc.remaining;
 
-      const biggerStep = [...CONTEXT_STEPS].reverse().find((c) => c <= calc.maxContext && c > context);
-      if (biggerStep) {
+      const biggerContext = largestFittingChoice(
+        profileInputs,
+        'context',
+        CONTEXT_STEPS.filter((c) => c > context),
+      );
+      if (biggerContext) {
+        const biggerStep = biggerContext.value;
         out.push({
           tone: 'good',
           icon: Rows3,
@@ -660,11 +718,18 @@ export default function App() {
       if (headroom > 2 && batchSize === 1) {
         const limit = largestFittingChoice(profileInputs, 'batchSize', STREAM_CHOICES);
         if (limit && limit.value > 1) {
+          const capped =
+            limit.value === STREAM_CHOICES[STREAM_CHOICES.length - 1] &&
+            evaluate({ batchSize: limit.value + 1 }).fits;
           out.push({
             tone: 'good',
             icon: Layers,
-            title: `Serve up to ${limit.value} concurrent streams`,
-            detail: `At ${fmtCtx(context)} per stream, the modeled total for ${limit.value} streams is ${fmtGB(limit.profile.total)}, including runtime memory and attention scratch.`,
+            title: capped
+              ? `Serve ${limit.value}+ concurrent streams`
+              : `Serve up to ${limit.value} concurrent streams`,
+            detail: capped
+              ? `At ${fmtCtx(context)} per stream, ${limit.value} streams (the batch-control max) use ${fmtGB(limit.profile.total)}, including runtime memory and attention scratch, with headroom for more.`
+              : `At ${fmtCtx(context)} per stream, the modeled total for ${limit.value} streams is ${fmtGB(limit.profile.total)}, including runtime memory and attention scratch.`,
           });
         }
       }
@@ -790,7 +855,7 @@ export default function App() {
           <div className="space-y-5">
             <Panel title="Model" icon={Cpu}>
               <div className="space-y-4">
-                <Field label="Parameters" hint={`${arch.params}B`} htmlFor="model-size">
+                <Field label="Parameters" hint={`${arch.params}B`} labelId="model-size-label">
                   <Segmented
                     ariaLabel="Model parameter size"
                     columns={3}
@@ -815,7 +880,7 @@ export default function App() {
                   </Field>
                 )}
 
-                <Field label="Quantization" hint={`${quant.bpw} bits/weight`} htmlFor="quant">
+                <Field label="Quantization" hint={`${quant.bpw} bits/weight`} labelId="quant-label">
                   <Segmented
                     ariaLabel="Quantization format"
                     columns={3}
@@ -872,10 +937,15 @@ export default function App() {
                     value={ctxIndex}
                     onChange={setCtxIndex}
                   />
-                  <div className="flex justify-between pt-1 font-mono text-[10px] text-[#8a8a99]">
-                    <span>2k</span>
-                    <span>32k</span>
-                    <span>128k</span>
+                  <div className="relative h-4 pt-1 font-mono text-[10px] text-[#8a8a99]">
+                    <span className="absolute left-0">2k</span>
+                    <span
+                      className="absolute -translate-x-1/2"
+                      style={{ left: `${(4 / (CONTEXT_STEPS.length - 1)) * 100}%` }}
+                    >
+                      32k
+                    </span>
+                    <span className="absolute right-0">128k</span>
                   </div>
                 </Field>
 
@@ -887,12 +957,19 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <Slider id="batch" min={1} max={64} value={batchSize} onChange={setBatchSize} />
                     <div className="w-20 shrink-0">
-                      <NumberInput value={batchSize} onChange={(value) => setBatchSize(Math.trunc(value))} min={1} max={64} />
+                      <NumberInput
+                        id="batch-value"
+                        ariaLabel="Batch size value"
+                        value={batchSize}
+                        onChange={(value) => setBatchSize(Math.trunc(value))}
+                        min={1}
+                        max={64}
+                      />
                     </div>
                   </div>
                 </Field>
 
-                <Field label="KV cache precision" hint={`${kvPrecision.bytes} B/element`} htmlFor="kvp">
+                <Field label="KV cache precision" hint={`${kvPrecision.bytes} B/element`} labelId="kvp-label">
                   <Segmented
                     ariaLabel="KV cache precision"
                     columns={3}
@@ -1041,6 +1118,11 @@ export default function App() {
                       }))}
                     />
                     <p className="pt-1 text-[11px] leading-snug text-[#8a8a99]">{memoryProfile.note}</p>
+                    {spillReason && (
+                      <p className="text-[11px] leading-snug text-[#fab219]">
+                        Spill bandwidth inactive: {spillReason}
+                      </p>
+                    )}
                   </Field>
                 )}
 
@@ -1058,6 +1140,7 @@ export default function App() {
                       <div className="w-28 shrink-0">
                         <NumberInput
                           id="system-bw-value"
+                          ariaLabel="Spill bandwidth in GB/s"
                           value={customSystemBandwidth}
                           onChange={setCustomSystemBandwidth}
                           min={1}
@@ -1104,7 +1187,7 @@ export default function App() {
                 tone={calc.remaining < 0 ? 'critical' : calc.remaining < capacityGB * 0.08 ? 'warning' : 'good'}
                 sub={
                   calc.remaining >= 0
-                    ? `Modeled headroom. actual usable memory depends on the runtime and other processes`
+                    ? `Modeled headroom. Actual usable memory depends on the runtime and other processes.`
                     : spillReason
                       ? spillReason
                       : calc.cpuOffloadPossible

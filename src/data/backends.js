@@ -64,3 +64,15 @@ export function preferredQuantId(backend, currentQuantId, fallbackId = 'q4_k_m')
   if (fallback) return fallback.id;
   return allowed[0]?.id ?? null;
 }
+
+// Resolve the active quantization id when switching backends. Backends with no
+// tagged formats (such as MLX) keep the user's current generic format, except
+// GPU-only EXL2 which falls back to the generic default so it does not stay
+// locked or trigger an EXL2 spill restriction.
+export function resolveBackendQuantId(backend, currentQuantId, fallbackId = 'q4_k_m') {
+  const preferred = preferredQuantId(backend, currentQuantId, fallbackId);
+  if (preferred) return preferred;
+  const current = QUANTS.find((quant) => quant.id === currentQuantId);
+  if (current?.family === 'exl2') return fallbackId;
+  return currentQuantId;
+}

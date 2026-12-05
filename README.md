@@ -6,7 +6,7 @@ A lightweight, interactive web application for AI engineers, developers, and hom
 
 ## 🎯 Features
 
-* **Model & Quantization Configuration:** Select target model parameters (7B to 70B+) and precision levels (FP16, Q8_0, Q4_K_M, EXL2, etc.).
+* **Model & Quantization Configuration:** Select target model parameters (3B to 70B, or custom 0.5B–1000B) and precision levels (FP16, Q8_0, Q4_K_M, EXL2, etc.).
 * **Dynamic VRAM Allocation Breakdown:** Real-time calculation and visualization of memory distribution across three key zones:
   * **Model Weights:** Static memory required to load parameters.
   * **KV Cache:** Context-dependent memory required for attention key-value states.
@@ -15,7 +15,7 @@ A lightweight, interactive web application for AI engineers, developers, and hom
 * **System Memory Profile:** Choose the bandwidth used for weights that spill out of device memory — Generic DDR (60 GB/s) or a custom GB/s value.
 * **Hardware Preset Matching:** Instant pass/fail analysis across popular GPUs and unified memory setups (NVIDIA RTX series, A100/H100, NVIDIA DGX Spark, Acer Veriton GN100 / NVIDIA GB10, and Apple Silicon M-series).
 * **Bandwidth-Model Decode Estimate:** A conditional estimate of decode speed from assumed weight traffic and memory bandwidth.
-* **Actionable Recommendations:** Automated suggestions when VRAM overflows (e.g., flash attention context offloading, lower quantization, layer offloading ratios).
+* **Actionable Recommendations:** Automated suggestions when VRAM overflows (e.g., lower quantization, KV cache quantization, context reduction, enabling Flash Attention, and host weight-spill ratios).
 
 ---
 

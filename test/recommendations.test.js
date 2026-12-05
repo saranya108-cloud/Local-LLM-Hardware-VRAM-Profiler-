@@ -47,3 +47,80 @@ test('spill advice requires a separate host pool and a compatible format and bac
   assert.match(spillRestriction('gpu', 'gguf', 'disabled'), /backend/i);
   assert.equal(spillRestriction('gpu', 'gguf', 'weights-if-kv-fits'), null);
 });
+
+test('selectQuantDowngrade checks fit directly at capacity boundaries', async () => {
+  const { QUANTS } = await import('../src/data/quantization.js');
+  const q4Profile = engine.calculateProfile({ ...inputs, bitsPerWeight: 4.85, flashAttention: true });
+
+  const exactFit = engine.selectQuantDowngrade(
+    { ...inputs, bitsPerWeight: 8.5, flashAttention: true, capacityGB: q4Profile.total },
+    8.5,
+    QUANTS,
+  );
+  assert.equal(exactFit.quant.id, 'q4_k_m');
+  assert.equal(exactFit.closesGap, true);
+  assert.equal(exactFit.profile.fits, true);
+
+  const justBelow = engine.selectQuantDowngrade(
+    { ...inputs, bitsPerWeight: 8.5, flashAttention: true, capacityGB: q4Profile.total - 0.001 },
+    8.5,
+    QUANTS,
+  );
+  assert.equal(justBelow.quant.id, 'exl2');
+  assert.equal(justBelow.closesGap, true);
+
+  const noneFits = engine.selectQuantDowngrade(
+    { ...inputs, bitsPerWeight: 8.5, flashAttention: true, capacityGB: 4 },
+    8.5,
+    QUANTS,
+  );
+  assert.equal(noneFits.quant.id, 'q3_k_s');
+  assert.equal(noneFits.closesGap, false);
+  assert.equal(engine.selectQuantDowngrade(inputs, 3.44, QUANTS), null);
+});
+
+test('selectMinimumViablePlan is withheld when a single change already fits', async () => {
+  const { CONTEXT_STEPS } = await import('../src/data/models.js');
+  const { QUANTS } = await import('../src/data/quantization.js');
+
+  const singleFits = engine.selectMinimumViablePlan(inputs, QUANTS, 0.5, CONTEXT_STEPS, {
+    singleChangeFits: true,
+  });
+  assert.equal(singleFits, null);
+
+  const emptyQuants = engine.selectMinimumViablePlan(inputs, [], 0.5, CONTEXT_STEPS, {
+    singleChangeFits: false,
+  });
+  assert.equal(emptyQuants, null);
+
+  const needsCombo = engine.selectMinimumViablePlan(
+    {
+      ...inputs,
+      arch: { ...inputs.arch, params: 14.8, layers: 48 },
+      bitsPerWeight: 6.56,
+      context: 32768,
+      capacityGB: 12,
+    },
+    QUANTS,
+    0.5,
+    CONTEXT_STEPS,
+    { singleChangeFits: false },
+  );
+  assert.equal(needsCombo.quant.id, 'q3_k_s');
+  assert.equal(needsCombo.fit.value, 32768);
+  assert.equal(needsCombo.fit.profile.fits, true);
+
+  const impossible = engine.selectMinimumViablePlan(
+    {
+      ...inputs,
+      arch: { ...inputs.arch, params: 70.6, layers: 80 },
+      capacityGB: 12,
+    },
+    QUANTS,
+    0.5,
+    CONTEXT_STEPS,
+    { singleChangeFits: false },
+  );
+  assert.equal(impossible.quant.id, 'q3_k_s');
+  assert.equal(impossible.fit, null);
+});
